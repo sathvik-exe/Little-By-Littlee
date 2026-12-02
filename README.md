@@ -15,17 +15,6 @@ Downloads, notes, and calendar reminders tend to scatter everyday deadlines acro
 - Responsive layout, keyboard-friendly controls, and reduced-motion support
 - No account, server, build step, or dependencies
 
-## Run it
-
-Open `index.html` in a modern browser. Your list is stored in that browser's local storage. It does not sync between devices. Clearing site data or using a private browsing session may remove the list.
-
-## Publish with GitHub Pages
-
-1. Create a GitHub repository and add these project files to its root.
-2. In the repository, open **Settings → Pages**.
-3. Under **Build and deployment**, choose **Deploy from a branch**, select `main` and `/ (root)`, then save.
-4. GitHub will show the public site URL on the Pages settings screen after deployment.
-
 ## Project files
 
 - `index.html` — page structure and accessible controls
@@ -33,9 +22,6 @@ Open `index.html` in a modern browser. Your list is stored in that browser's loc
 - `app.js` — task behavior and local browser storage
 - `LICENSE` — MIT license
 
-## Privacy
-
-Task titles and dates stay in this browser's local storage. There is no analytics or application server. Google Fonts is loaded from Google's font CDN when a network connection is available; the page falls back to system fonts otherwise.
 
 ## Next ideas
 
