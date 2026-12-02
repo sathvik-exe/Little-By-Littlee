@@ -1,0 +1,256 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{setspace}
+\usepackage{newtxtext,newtxmath}
+\usepackage{graphicx,booktabs,array,amsmath,hyperref,xcolor,float}
+\usepackage[font=small,labelfont=bf]{caption}
+\setstretch{1.15}
+\setlength{\parskip}{0.25em}
+\setlength{\parindent}{1.5em}
+\usepackage{titlesec}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric}
+\titleformat{\section}{\normalfont\large\bfseries}{\thesection.}{0.6em}{}
+\titleformat{\subsection}{\normalfont\normalsize\bfseries}{\thesubsection}{0.6em}{}
+\hypersetup{colorlinks=false}
+\pagestyle{plain}
+\begin{document}
+\begin{titlepage}
+\centering
+\vspace*{1.3in}
+{\Large\bfseries Machine Unlearning: Techniques, Guarantees, and the Challenge of Reliable Forgetting\par}
+\vspace{1in}
+{\large Term Paper\par}
+\vspace{0.6in}
+{\large Kaluva Leela Venkata Sathvik\par}
+{\large Roll Number: 25AI10030\par}
+\vspace{0.4in}
+{\large Indian Institute of Technology Kharagpur\par}
+{\large Department/Course: Machine Learning\par}
+\vfill
+\end{titlepage}
+\pagenumbering{arabic}
+\begin{abstract}
+Machine learning systems retain statistical traces of their training data. When data must be removed, deleting a record from storage does not undo its contribution to a fitted model. Machine unlearning studies how to remove the effect of designated training examples while preserving useful behavior and avoiding the cost of full retraining. This paper introduces the problem and compares exact retraining, SISA training, gradient and influence updates, and certified removal. It gives particular attention to SISA's design trade-offs, the approximation assumptions behind influence-based updates, the meaning of formal removal guarantees, and the difficulty of verifying forgetting from model behavior alone. We distinguish data removal from output suppression and explain why low loss on a forget set is not, by itself, evidence of successful unlearning. The paper concludes that reliable unlearning is a system-level property: training procedures, checkpoints, derived artifacts, evaluation protocols, and audit records all matter. No single empirical score establishes that information has vanished in every possible sense.
+\end{abstract}
+\noindent\textbf{Keywords---} machine unlearning, data deletion, SISA, influence functions, certified removal, verification.
+
+\section{Introduction}
+Machine learning is commonly described as a mapping from data to a model. The model is then treated as an artifact that can be reused after the original data are archived or removed. This view misses a practical fact: model parameters, learned representations, and generated outputs can depend on particular training examples. A record deletion request therefore raises two separate tasks: erase the record from data stores and address the model that was trained with it.
+
+Machine unlearning (MU) studies the second task. Given training data $D$, a learning algorithm $A$, and a forget set $D_f\subseteq D$, the goal is to produce a model behaving like an appropriate model trained without $D_f$, while spending less than a complete retraining run. The reference model is often denoted $A(D_r)$, where $D_r=D\setminus D_f$. The word ``appropriate'' matters: randomized training can produce different parameter values on repeated runs, and one must specify whether closeness concerns distributions, predictions, parameters, or a formal privacy guarantee.
+
+The field connects privacy, data stewardship, security, and model maintenance. It also presents a central tension. Fast updates are usually approximate; strong guarantees can require restrictive assumptions, extra randomness, or expensive computation. A system may suppress a requested answer while retaining the underlying information. Conversely, a model can change substantially after deletion without proving that every trace has been removed. This paper explains these distinctions and studies four topics in depth: SISA, gradient and influence methods, certified removal, and verification.
+
+\section{Background and Problem Formulation}
+\subsection{Learning and deletion}
+Let $A$ be a training procedure that maps a dataset and random seed to model parameters: $\theta=A(D;\xi)$. A deletion request supplies $D_f$, and an unlearning algorithm $U$ returns $\theta'=U(\theta,D_f,\mathcal{S})$, where $\mathcal{S}$ represents allowed auxiliary information such as retained data, checkpoints, or training metadata. A natural reference is $\theta^*=A(D_r;\xi')$, trained without the forget set.
+
+There are several possible targets. \emph{Exact retraining} reproduces the specified training procedure on $D_r$. \emph{Distributional equivalence} asks whether the distribution of unlearned outputs matches that of a fresh run on retained data. \emph{Approximate unlearning} permits a quantified discrepancy. These targets are not interchangeable. Parameter distance can be misleading when multiple parameter settings implement similar functions, and prediction agreement can hide memorized content that is not tested by the selected queries.
+
+\subsection{Removal units and scope}
+The request may name a single example, a user's records, a class, a feature, or a behavior. Removing one row is not necessarily equivalent to removing all records linked to one person. Derived data also matter: duplicates, embeddings, cached features, checkpoints, teacher models, and downstream models can inherit the deleted information. A paper must state its deletion unit and the boundary of the system it studies.
+
+\subsection{A compact objective}
+Let $Q$ be a distribution over audit queries and $f_\theta(x)$ model outputs. A practical objective can be written schematically as
+\begin{equation}
+\min_{\theta'}\; \lambda_f F(\theta',D_f)+\lambda_r R(\theta',D_r)+\lambda_c C(U),
+\end{equation}
+where $F$ measures residual influence on forgotten data, $R$ measures degradation on retained data, and $C$ is deletion cost. The weights express application priorities. This objective is not a universal definition: certified approaches instead define a formal relation between output distributions, while audits may measure behavior over a finite $Q$.
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[node distance=12mm,>=Stealth, every node/.style={draw,rounded corners,align=center,minimum width=25mm,minimum height=10mm}, flow/.style={->,thick,draw=blue!70!black}]
+\node[fill=blue!10] (data) {Training data\\$D$};
+\node[fill=blue!10,right=of data] (train) {Training\\procedure $A$};
+\node[fill=blue!10,right=of train] (model) {Trained\\model $\theta$};
+\node[fill=orange!15,below=of train] (forget) {Deletion request\\$D_f$};
+\node[fill=orange!15,right=of forget] (unlearn) {Unlearning\\procedure $U$};
+\node[fill=green!15,right=of unlearn] (new) {Updated model\\$\theta'$};
+\draw[flow] (data)--(train); \draw[flow] (train)--(model);
+\draw[flow] (model.south) -- ++(0,-5mm) -| (unlearn.north);
+\draw[flow] (forget)--(unlearn); \draw[flow] (unlearn)--(new);
+\end{tikzpicture}
+\caption{The unlearning pipeline and its evaluation target. A credible claim must state what is deleted and what counts as success.}
+\end{figure}
+
+\section{Taxonomy of Approaches}
+Methods are often grouped as exact and approximate. Exact approaches may retrain from scratch or arrange training so a deletion can be handled by recomputing a bounded component. Approximate approaches modify an existing model using gradients, influence estimates, distillation, or parameter editing. A second axis is the request type: sample-level, user-level, class-level, or concept-level. A third is the guarantee: empirical behavior, closeness under a metric, or a formal distributional bound.
+
+These axes should be reported separately. Calling an algorithm ``exact'' without naming its reference procedure can overstate the result. For example, exactness may mean that a SISA shard is reconstructed exactly as if a record had not been in that shard, under the stored training order and randomness. It does not mean that the model has no correlated information from other examples.
+
+\section{SISA: Designing Training for Deletion}
+\subsection{Four components}
+SISA stands for Sharded, Isolated, Sliced, and Aggregated. First, the training set is partitioned into shards. Second, a separate constituent model is trained on each shard, limiting each example to one model. Third, each shard is divided into ordered slices, and intermediate checkpoints are stored after each slice. Finally, the constituent models are combined at inference, for example by voting or averaging outputs. The method changes training architecture in advance so future deletion requests can be localized.
+
+If an example appears in shard $s$ and slice $j$, the system loads the checkpoint immediately before slice $j$, removes the example from that slice, and replays the later slices of shard $s$. Other shards are unchanged. If the example is in the last slice, little replay is needed; if early, much of that shard may need to be retrained. Shard assignment and slice ordering therefore affect expected deletion time.
+
+\begin{figure}[H]\centering
+\setlength{\tabcolsep}{7pt}
+\begin{tabular}{c c c c}
+\toprule
+Shard 1 & Shard 2 & $\cdots$ & Shard $S$\\
+\midrule
+$D_{1,1}\to D_{1,2}\to D_{1,3}$ & $D_{2,1}\to D_{2,2}\to D_{2,3}$ & $\cdots$ & $D_{S,1}\to D_{S,2}\to D_{S,3}$\\
+checkpoints & checkpoints & & checkpoints\\
+\midrule
+$M_1$ & $M_2$ & $\cdots$ & $M_S$\\
+\multicolumn{4}{c}{\textcolor{blue!75!black}{Aggregate constituent predictions at inference}}\\
+\bottomrule
+\end{tabular}
+\caption{SISA partitions training into isolated constituent models and replayable slices. A deletion replays from the affected slice in one shard.}
+\end{figure}
+
+\subsection{Why it can be efficient}
+Without SISA, a stateful learner may need to repeat training over the full retained dataset. With $S$ balanced shards, the affected component contains roughly $1/S$ of the records, though the replay amount depends on the slice. Increasing $S$ reduces the typical affected shard but creates more models and can change predictive quality. Increasing the number of slices creates finer restart points and storage overhead. The method's speed advantage is therefore a design trade-off, not a free post-hoc shortcut.
+
+\subsection{Limitations and scope of exactness}
+SISA works best when the system can use a collection of models and can save checkpoints. Aggregation may affect latency and memory use, and isolated models can be less data-efficient than one model trained on all data. Data that participate in shared preprocessing, feature selection, normalization, or representation learning may leak across shard boundaries unless those stages are also isolated or recomputed. The deletion workflow must also propagate to logs, caches, and descendants.
+
+SISA is an important example of a broader principle: deletion is easier when anticipated during system design. Its guarantee applies to the defined training computation and stored artifacts. It does not establish that every external copy or correlated fact has disappeared. Thus, system boundaries and preprocessing assumptions belong in any report of its results.
+
+\section{Gradient and Influence-Based Methods}
+\subsection{Gradient removal intuition}
+Suppose empirical risk is $L(\theta)=\sum_{z\in D}\ell(\theta;z)$ and a trained model approximately minimizes it. A simple heuristic removes the forget-set contribution by taking a step that increases its loss:
+\begin{equation}
+\theta' = \theta + \eta \nabla_\theta \sum_{z\in D_f}\ell(\theta;z).
+\end{equation}
+This moves parameters away from fitting forgotten examples. However, the step also changes predictions on retained examples because parameters are shared. A large step can damage utility, and a small step may leave substantial influence. Repeated ascent is not generally equivalent to retraining on $D_r$.
+
+\subsection{Influence approximation}
+For a smooth, strongly convex objective with Hessian $H=\nabla^2 L(\hat\theta)$ near an optimum, removing a small amount of training weight can be approximated using the inverse Hessian. With per-example loss $\ell_i$, a first-order approximation is
+\begin{equation}
+\hat\theta_{-i}-\hat\theta \approx \frac{1}{n}H^{-1}\nabla_\theta\ell_i(\hat\theta).
+\end{equation}
+The formula explains influence-based unlearning: estimate how a point perturbed the optimum, then apply an opposite parameter correction. For a set, the gradients are aggregated. The approximation is local and depends on curvature; it is most defensible near a well-behaved optimum with a reliable Hessian estimate.
+
+\begin{figure}[H]\centering
+\fbox{\parbox{0.9\linewidth}{\centering
+\textcolor{blue!75!black}{Forget-set gradient} $g_f$\\[4pt]
+$\downarrow$ choose update rule $\downarrow$\\[4pt]
+Plain ascent: $+\eta g_f$ \qquad Influence correction: $+\frac{1}{n}H^{-1}g_f$\\[5pt]
+Both produce an approximation; validate forgotten behavior and retained utility.}}
+\caption{Gradient and influence updates estimate a removal direction, but neither formula alone certifies forgetting.}
+\end{figure}
+
+\subsection{Practical difficulties}
+Deep neural networks are non-convex and often overparameterized. Their Hessians can be singular or costly to invert; stochastic optimization, regularization, and multiple minima complicate the local approximation. Forget sets may be large, and higher-order interactions between points are not captured by simply summing single-example effects. Efficient approximations such as damped or iterative inverse-Hessian products reduce cost but introduce additional error.
+
+Gradient-based methods are attractive when the model is already trained and compute budgets are tight. They should be presented as approximate unless a specific theorem establishes a stronger claim under clearly stated assumptions. Evaluation should include both forget behavior and retained-set quality, and should compare against retraining whenever feasible.
+
+\section{Certified Data Removal}
+\subsection{Distributional guarantee}
+Certified removal aims to make the output of an unlearning procedure difficult to distinguish from the output of the specified training algorithm that never saw the forget set. One common form bounds probabilities of events under two output distributions. For every measurable event $E$, a guarantee may require
+\begin{equation}
+\Pr[U(A(D),D_f)\in E] \leq e^\epsilon\Pr[A(D_r)\in E]+\delta,
+\end{equation}
+with a corresponding reverse bound, depending on the definition. Small $\epsilon$ and $\delta$ imply that an observer has limited ability to tell which process produced the model. The analogy to differential privacy is useful, but the exact definition and neighboring datasets must be read from each paper.
+
+\subsection{What certification does and does not mean}
+A certificate is only as meaningful as its algorithm, assumptions, and scope. Early certified removal work gives mechanisms for linear classifiers and studies settings where the guarantee is practical. Extending results to large non-convex networks is difficult. A formal bound may be achieved at a particular cost and utility level; it does not imply zero information in every philosophical sense, nor does it erase copies outside the certified computation.
+
+Certification differs from an empirical test. A test samples queries and measures outputs; a certificate proves a property of the algorithm's output distribution under stated assumptions. Conversely, a mathematical guarantee that is too weak, or whose assumptions do not match deployment, may be less useful than a carefully designed audit. Reporting should include the theorem, its parameters, the data unit, randomness, and any restrictions on the learner.
+
+\begin{figure}[H]\centering
+\begin{tabular}{p{0.43\linewidth} p{0.43\linewidth}}
+\toprule
+\textbf{Empirical verification} & \textbf{Certified removal}\\
+Finite queries; observed behavior & Bound on output distributions\\
+Depends on test coverage and access & Depends on theorem assumptions and parameters\\
+Can expose practical failures & Gives a formal, scoped guarantee\\
+\bottomrule
+\end{tabular}
+\caption{Empirical evidence and formal certification answer different questions and are complementary.}
+\end{figure}
+
+\section{Verification and Evaluation}
+\subsection{Why verification is difficult}
+The model provider controls training and may know the deletion request; the auditor may see only a prediction interface. A model can pass a narrow test by refusing a direct query while still revealing information through paraphrases, membership inference, or neighboring contexts. Conversely, an auditor may falsely conclude failure because outputs naturally vary across training seeds. Verification is therefore an inference problem under limited access, not a direct inspection of a human-like memory.
+
+\subsection{Evaluation dimensions}
+A useful evaluation reports at least four dimensions:
+\begin{enumerate}
+\item \textbf{Forgetting:} loss, accuracy, exposure, membership-inference success, or another task-specific measure on $D_f$ and related probes.
+\item \textbf{Retained utility:} predictive quality on $D_r$ and relevant distribution shifts.
+\item \textbf{Efficiency:} wall-clock time, accelerator use, memory, checkpoint storage, and cumulative cost over repeated requests.
+\item \textbf{Robustness and scope:} performance under varied query formulations, repeated requests, and audits of preprocessing and derived artifacts.
+\end{enumerate}
+No individual metric is universal. Raising loss on $D_f$ can simply make the model broadly worse. Membership-inference tests are attack-dependent and do not prove absence of leakage. Comparing parameter distance to a reference run can be uninformative when the algorithm is stochastic or has many equivalent solutions.
+
+\subsection{Reference models and audit design}
+When possible, create multiple retrained reference models under the original training protocol. Compare distributions of outputs rather than relying on one seed. Pre-register test queries or hold out audit probes to limit overfitting. Test both direct and indirect elicitation, and include retained examples that are semantically close to forgotten ones to detect collateral damage. Report confidence intervals, attack strength, access assumptions, and the audit's detection limits.
+
+\subsection{Algorithmic auditability}
+An important critique is that closeness to a retrained model alone can fail to define unlearning: different datasets may yield the same model, and a model could remain unchanged while satisfying a weak output comparison. Thudi et al. argue for auditable algorithmic definitions, where the claim is tied to using a procedure designed for external scrutiny. This does not solve every verification problem, but it underscores that output-only tests cannot establish the full provenance of model updates.
+
+\begin{figure}[H]\centering
+\begin{tabular}{c c c}
+\toprule
+Forgetting evidence & Utility evidence & Cost evidence\\
+\midrule
+Forget set + attack probes & Retained set + task metrics & Time + memory + storage\\
+\multicolumn{3}{c}{\textcolor{blue!75!black}{Report jointly; investigate trade-offs and audit scope}}\\
+\bottomrule
+\end{tabular}
+\caption{A compact evaluation dashboard. Strong claims require multiple views rather than one score.}
+\end{figure}
+
+\section{Comparison of Major Methods}
+\begin{table}[H]\centering
+\small
+\begin{tabular}{p{0.18\linewidth} p{0.23\linewidth} p{0.23\linewidth} p{0.23\linewidth}}
+\toprule
+Method & Main idea & Strength & Main limitation\\
+\midrule
+Full retraining & Train again on $D_r$ & Clear reference outcome & High cost and latency\\
+SISA & Isolated shards, checkpoints, replay & Localized recomputation & Must be designed in advance; storage and utility trade-offs\\
+Gradient update & Move against forget-set loss & Simple and fast to apply & Collateral changes; no general equivalence guarantee\\
+Influence update & Curvature-weighted removal approximation & Principled local estimate & Sensitive to non-convexity and Hessian approximation\\
+Certified removal & Bound output distributions & Formal guarantee within assumptions & Restrictive settings; guarantee may be costly\\
+\bottomrule
+\end{tabular}
+\caption{Qualitative comparison. Actual outcomes depend on the learner, deletion unit, data, and guarantee definition.}
+\end{table}
+
+\section{Challenges and Open Research}
+\subsection{Defining what must be forgotten}
+Sample deletion, person-level deletion, and removal of a learned concept have different meanings. A user may contribute repeated records and influence shared representations. Future methods need operational definitions that fit the request and the legal or organizational process that generated it.
+
+\subsection{Repeated and adaptive requests}
+An algorithm safe for one deletion may accumulate error over many requests. Repeated approximate updates can progressively damage utility or weaken formal guarantees. Systems need accounting across requests, re-certification triggers, and principled rules for when retraining becomes preferable.
+
+\subsection{Foundation models and distributed systems}
+Large models may have training data from mixtures, multiple stages, retrieval systems, adapters, and downstream fine-tuning. Removing a text from model weights is not the same as removing it from a retrieval index or an external cache. Unlearning claims should specify which component is addressed. Federated learning adds client-level requests and communication constraints; model editing can suppress targeted outputs without proving training-data removal.
+
+\subsection{Benchmarks and incentives}
+Benchmarks should report deletion efficacy, retained utility, computation, robustness, and auditability. They should avoid rewarding methods that simply degrade the model or memorize the benchmark's attack set. Independent audits and reproducible deletion logs can reduce the incentive to optimize a single visible score.
+
+\section{Applications and Future Directions}
+Potential uses include privacy requests, correction of mislabeled or poisoned examples, removal of expired or licensed data, and maintenance of models as populations and policies change. Applications differ in their acceptable trade-offs: a safety-critical model may prioritize formal assurance and conservative fallback retraining, while a frequently updated recommender may prioritize low-latency deletion.
+
+Promising directions include deletion-aware training for modern architectures, privacy-preserving audit protocols, formal guarantees beyond convex models, and benchmarks based on user-level requests. Another practical direction is provenance tracking: maintaining data lineage from records through preprocessing, checkpoints, and deployed models. That infrastructure makes both deletion and audit more concrete.
+
+\section{Conclusion}
+Machine unlearning addresses a real gap between removing training records and removing their effect on trained systems. Retraining provides a clear but costly reference. SISA reduces future deletion cost by structuring training into isolated, replayable components. Gradient and influence methods offer faster approximate corrections, but their reliability depends on optimization and curvature assumptions. Certified removal supplies a formal distributional guarantee in a defined setting, while verification asks whether deployed behavior and process satisfy the intended claim.
+
+The central lesson is that reliable forgetting cannot be summarized by one metric or one parameter update. A defensible system must define its deletion unit, reference algorithm, guarantee, retained-utility target, audit scope, and treatment of derived artifacts. Until these are reported together, ``unlearned'' should be interpreted as a claim with stated limits rather than as proof that information has disappeared everywhere.
+
+\begin{thebibliography}{99}
+\bibitem{cao2015} Y. Cao and J. Yang, ``Towards Making Systems Forget with Machine Unlearning,'' in \emph{Proc. IEEE Symposium on Security and Privacy}, 2015, pp. 463--480, doi: 10.1109/SP.2015.35.
+\bibitem{bourtoule2021} L. Bourtoule, V. Chandrasekaran, C. A. Choquette-Choo, H. Jia, A. Travers, B. Zhang, D. Lie, and N. Papernot, ``Machine Unlearning,'' in \emph{Proc. IEEE Symposium on Security and Privacy}, 2021, pp. 141--159, doi: 10.1109/SP40001.2021.00019.
+\bibitem{guo2020} C. Guo, T. Goldstein, A. Hannun, and L. van der Maaten, ``Certified Data Removal from Machine Learning Models,'' in \emph{Proc. 37th International Conference on Machine Learning}, PMLR, vol. 119, 2020, pp. 3832--3842.
+\bibitem{thudi2022} A. Thudi, H. Jia, I. Shumailov, and N. Papernot, ``On the Necessity of Auditable Algorithmic Definitions for Machine Unlearning,'' in \emph{Proc. 31st USENIX Security Symposium}, 2022, pp. 4007--4022.
+\bibitem{koh2017} P. W. Koh and P. Liang, ``Understanding Black-box Predictions via Influence Functions,'' in \emph{Proc. 34th International Conference on Machine Learning}, PMLR, vol. 70, 2017, pp. 1885--1894.
+\bibitem{cook1980} R. D. Cook and S. Weisberg, \emph{Characterizations of an Empirical Influence Function for Detecting Influential Cases in Regression}. Technometrics, vol. 22, no. 4, pp. 495--508, 1980.
+\bibitem{cao2021} Y. Cao, A. Feng, M. X. Liu, S. Wang, J. Yang, and H. Zhu, ``Efficient Repair of Polluted Machine Learning Systems via Causal Unlearning,'' in \emph{Proc. ACM SIGMOD}, 2021, pp. 2113--2126.
+\bibitem{nguyen2022} T. T. Nguyen, T. T. Huynh, P. L. Nguyen, A. W. H. Su, J. Jo, and H. Yin, ``A Survey of Machine Unlearning,'' arXiv:2209.02299, 2022.
+\bibitem{wang2024} W. Wang, Z. Tian, C. Zhang, and S. Yu, ``Machine Unlearning: A Comprehensive Survey,'' arXiv:2405.07406, 2024.
+\bibitem{neel2021} S. Neel, A. Roth, and S. Sharifi-Malvajerdi, ``Descent-to-Delete: Gradient-Based Methods for Machine Unlearning,'' in \emph{Proc. Algorithmic Learning Theory}, PMLR, vol. 132, 2021, pp. 931--962.
+\bibitem{sekhar2021} S. Sekhari, J. Acharya, G. Kamath, and A. T. Suresh, ``Remember What You Want to Forget: Algorithms for Machine Unlearning,'' in \emph{Proc. NeurIPS}, vol. 34, 2021.
+\bibitem{iz2021} A. Izzo, A. Smart, K. Chaudhuri, and J. Zou, ``Approximate Data Deletion from Machine Learning Models,'' in \emph{Proc. AISTATS}, PMLR, vol. 130, 2021, pp. 2008--2016.
+\bibitem{graves2021} L. Graves, V. Nagisetty, and V. Ganesh, ``Amnesiac Machine Learning,'' in \emph{Proc. AAAI}, vol. 35, no. 13, 2021, pp. 11516--11524.
+\bibitem{chen2021} M. Chen, Z. Zhang, T. Wang, M. Backes, M. Humbert, and Y. Zhang, ``When Machine Unlearning Jeopardizes Privacy,'' in \emph{Proc. ACM SIGSAC Conference on Computer and Communications Security}, 2021, pp. 896--911.
+\bibitem{liu2022} Y. Liu, M. Fan, C. Chen, X. Liu, Z. Ma, L. Wang, and J. Ma, ``Backdoor Attacks Against Machine Unlearning,'' in \emph{Proc. 2022 IEEE Symposium on Security and Privacy}, 2022, pp. 1240--1259.
+\bibitem{wang2023} J. Wang, S. Han, and Y. Jia, ``Machine Unlearning: A Survey,'' \emph{ACM Computing Surveys}, vol. 56, no. 1, Article 9, 2023, doi: 10.1145/3603620.
+\bibitem{yao2024} Y. Yao, X. Xu, and Y. Liu, ``Large Language Model Unlearning,'' in \emph{Proc. NeurIPS}, vol. 37, 2024.
+\end{thebibliography}
+\end{document}
